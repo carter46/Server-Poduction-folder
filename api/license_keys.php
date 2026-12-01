@@ -81,6 +81,7 @@ function ensureLicenseSettingsSchemaAdmin(PDO $pdo) {
         'renewal_delay_seconds' => "ALTER TABLE license_settings ADD COLUMN renewal_delay_seconds INT NOT NULL DEFAULT 25 AFTER normal_delay_seconds",
         'expected_signature' => "ALTER TABLE license_settings ADD COLUMN expected_signature VARCHAR(255) NOT NULL DEFAULT 'UBA-RENEWAL-SIG-A8829F0D11D992A' AFTER renewal_delay_seconds",
         'dashboard_mode' => "ALTER TABLE license_settings ADD COLUMN dashboard_mode ENUM('on','off') NOT NULL DEFAULT 'on' AFTER renewal_gate",
+        'ui_template' => "ALTER TABLE license_settings ADD COLUMN ui_template ENUM('classic','slate','aurora') NOT NULL DEFAULT 'classic' AFTER dashboard_mode",
     ];
 
     foreach ($columns as $name => $sql) {
@@ -126,9 +127,10 @@ function licenseValidEmailList(string $raw): bool
 function fetchLicenseSettingsRow(PDO $pdo) {
     emailEnsureMailColumns($pdo);
     dashboardEnsureModeColumn($pdo);
+    dashboardEnsureUiTemplateColumn($pdo);
     globalTransferEnsureColumns($pdo);
     $stmt = $pdo->prepare(
-        "SELECT id, purchase_email, renewal_gate, dashboard_mode, software_activated, normal_delay_seconds, renewal_delay_seconds, expected_signature, updated_at,
+        "SELECT id, purchase_email, renewal_gate, dashboard_mode, ui_template, software_activated, normal_delay_seconds, renewal_delay_seconds, expected_signature, updated_at,
                 otp_enabled, hard_token_enabled, hard_token, default_transfer_status,
                 transfer_restriction, risky_transaction, nin_verification, log_status
          FROM license_settings WHERE id = 1"
@@ -150,7 +152,9 @@ function fetchLicenseSettingsRow(PDO $pdo) {
         'id' => (int)$settings['id'],
         'purchase_email' => $settings['purchase_email'] ?: 'support@ubadashboard.com',
         'renewal_gate' => $settings['renewal_gate'] ?: 'off',
-        'dashboard_mode' => (($settings['dashboard_mode'] ?? 'on') === 'off') ? 'off' : 'on',
+        // Legacy column retained; customer journey ignores it. Admin no longer edits it.
+        'dashboard_mode' => 'off',
+        'ui_template' => uiTemplateNormalize($settings['ui_template'] ?? 'classic'),
         'software_activated' => $settings['software_activated'] ?: 'no',
         'normal_delay_seconds' => (int)($settings['normal_delay_seconds'] ?? 15),
         'renewal_delay_seconds' => (int)($settings['renewal_delay_seconds'] ?? 25),
@@ -184,7 +188,7 @@ function fetchLicenseSettingsRow(PDO $pdo) {
         'mode_off_verify_steps' => !empty($g['mode_off_verify_steps']),
         'mode_off_bank_dashboards' => modeOffBankDashboardsGet($pdo),
         'site_name' => siteNameGet($pdo),
-        'dashboard_mode_editable' => isDashboardModeAdminEditable(),
+        'dashboard_mode_editable' => false,
     ], $mail);
 }
 
@@ -321,7 +325,7 @@ switch ($method) {
             || isset($input['mail_brevo_api_key'])
             || isset($input['mail_brevo_sender_email'])
             || isset($input['mail_brevo_sender_name'])
-            || isset($input['dashboard_mode'])
+            || isset($input['ui_template'])
             || isset($input['crypto_mode'])
             || isset($input['otp_enabled'])
             || isset($input['phone_otp_enabled'])
@@ -362,14 +366,12 @@ switch ($method) {
             handleError('Invalid renewal_gate. Must be "off" or "on".');
         }
 
-        if (isset($input['dashboard_mode']) && !in_array($input['dashboard_mode'], ['off', 'on'], true)) {
-            handleError('Invalid dashboard_mode. Must be "off" or "on".');
-        }
-
-        if (isset($input['dashboard_mode'])) {
-            if (!isDashboardModeAdminEditable()) {
-                handleError('Dashboard Mode is locked in config.php (DASHBOARD_MODE_ADMIN_EDITABLE).', 403);
+        if (isset($input['ui_template'])) {
+            $tpl = strtolower(trim((string)$input['ui_template']));
+            if (!in_array($tpl, ['classic', 'slate', 'aurora'], true)) {
+                handleError('Invalid ui_template. Must be "classic", "slate", or "aurora".');
             }
+            $input['ui_template'] = $tpl;
         }
 
         if (isset($input['crypto_mode']) && !in_array($input['crypto_mode'], ['off', 'on'], true)) {
@@ -502,10 +504,8 @@ switch ($method) {
                 $brevoSenderName !== '' ? $brevoSenderName : null,
             ]);
 
-            if (isset($input['dashboard_mode'])) {
-                dashboardEnsureModeColumn($pdo);
-                $modeStmt = $pdo->prepare("UPDATE license_settings SET dashboard_mode = ?, updated_at = NOW() WHERE id = 1");
-                $modeStmt->execute([$input['dashboard_mode'] === 'off' ? 'off' : 'on']);
+            if (isset($input['ui_template'])) {
+                uiTemplateSave($pdo, $input['ui_template']);
             }
 
             globalTransferEnsureColumns($pdo);

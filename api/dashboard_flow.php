@@ -14,9 +14,53 @@ function dashboardEnsureModeColumn(PDO $pdo): void
     }
 }
 
+/** Ensure ui_template column exists (classic|slate|aurora). Does not mutate existing values. */
+function dashboardEnsureUiTemplateColumn(PDO $pdo): void
+{
+    try {
+        $check = $pdo->query("SHOW COLUMNS FROM license_settings LIKE 'ui_template'");
+        if ($check && $check->rowCount() === 0) {
+            $pdo->exec("ALTER TABLE license_settings ADD COLUMN ui_template ENUM('classic','slate','aurora') NOT NULL DEFAULT 'classic' AFTER dashboard_mode");
+        }
+    } catch (PDOException $e) {
+    }
+}
+
+/** Normalize template id; invalid/empty → classic. */
+function uiTemplateNormalize($raw): string
+{
+    $v = strtolower(trim((string)$raw));
+    if ($v === 'slate' || $v === 'aurora' || $v === 'classic') {
+        return $v;
+    }
+    return 'classic';
+}
+
+function uiTemplateGet(PDO $pdo): string
+{
+    dashboardEnsureUiTemplateColumn($pdo);
+    try {
+        $stmt = $pdo->query("SELECT ui_template FROM license_settings WHERE id = 1 LIMIT 1");
+        $row = $stmt ? $stmt->fetch() : false;
+        return uiTemplateNormalize($row['ui_template'] ?? 'classic');
+    } catch (PDOException $e) {
+        return 'classic';
+    }
+}
+
+function uiTemplateSave(PDO $pdo, $raw): string
+{
+    $tpl = uiTemplateNormalize($raw);
+    dashboardEnsureUiTemplateColumn($pdo);
+    $stmt = $pdo->prepare('UPDATE license_settings SET ui_template = ?, updated_at = NOW() WHERE id = 1');
+    $stmt->execute([$tpl]);
+    return $tpl;
+}
+
 function globalTransferEnsureColumns(PDO $pdo): void
 {
     dashboardEnsureModeColumn($pdo);
+    dashboardEnsureUiTemplateColumn($pdo);
     $columns = [
         'otp_enabled' => "ALTER TABLE license_settings ADD COLUMN otp_enabled TINYINT(1) NOT NULL DEFAULT 0",
         'hard_token_enabled' => "ALTER TABLE license_settings ADD COLUMN hard_token_enabled TINYINT(1) NOT NULL DEFAULT 0",
@@ -419,6 +463,10 @@ function globalTransferGenerateHardToken(): string
     return str_pad((string)random_int(0, 999999), 6, '0', STR_PAD_LEFT);
 }
 
+/**
+ * Historical column reader (retained for admin/compat). Customer-facing APIs
+ * must not use this for routing — use customerDashboardMode() instead.
+ */
 function dashboardModeGet(PDO $pdo): string
 {
     dashboardEnsureModeColumn($pdo);
@@ -428,8 +476,16 @@ function dashboardModeGet(PDO $pdo): string
         $mode = strtolower(trim((string)($row['dashboard_mode'] ?? 'on')));
         return $mode === 'off' ? 'off' : 'on';
     } catch (PDOException $e) {
-        return 'on';
+        return 'off';
     }
+}
+
+/**
+ * Customer journey is always former Mode OFF. Does not write the DB.
+ */
+function customerDashboardMode(): string
+{
+    return 'off';
 }
 
 function dashboardLoadBankKit(): void
@@ -649,22 +705,20 @@ if (basename(__FILE__) === basename($_SERVER['SCRIPT_FILENAME'] ?? '')) {
     if ($method === 'GET') {
         $bankCode = trim((string)($_GET['bank_code'] ?? ''));
         $known = $bankCode !== '' && dashboardBankAllowed($bankCode);
-        $mode = dashboardModeGet($pdo);
+        $mode = customerDashboardMode();
         $verified = $known && dashboardBankVerified($bankCode);
-        $accountNumber = null;
-        if ($mode === 'off' && $verified) {
-            $accountNumber = dashboardVerifiedAccountNumber($bankCode);
-        }
+        $accountNumber = $verified ? dashboardVerifiedAccountNumber($bankCode) : null;
         $verifiedPhone = ($known && $verified) ? dashboardVerifiedPhone($bankCode) : null;
-        $verifiedAccountName = ($mode === 'off' && $verified) ? dashboardVerifiedAccountName($bankCode) : null;
+        $verifiedAccountName = $verified ? dashboardVerifiedAccountName($bankCode) : null;
         sendResponse(true, array_merge([
             'dashboard_mode' => $mode,
+            'ui_template' => uiTemplateGet($pdo),
             'bank_verified' => $verified,
             'account_number' => $accountNumber,
             'verified_account_name' => $verifiedAccountName,
             'verified_phone' => $verifiedPhone,
+            // Public: only the current bank's flag — full map stays on admin license_keys GET.
             'mode_off_dashboard_enabled' => $known ? modeOffBankDashboardEnabled($pdo, $bankCode) : true,
-            'mode_off_bank_dashboards' => modeOffBankDashboardsGet($pdo),
             'site_name' => siteNameGet($pdo),
         ], globalTransferPublicFlags($pdo)));
     }
@@ -687,13 +741,14 @@ if (basename(__FILE__) === basename($_SERVER['SCRIPT_FILENAME'] ?? '')) {
             }
             $accountName = trim((string)($input['account_name'] ?? ''));
             dashboardMarkBankVerified($bankCode, $digits, $phoneDigits, $accountName);
-            $mode = dashboardModeGet($pdo);
+            $mode = customerDashboardMode();
             $verified = dashboardBankVerified($bankCode);
             sendResponse(true, [
                 'dashboard_mode' => $mode,
+                'ui_template' => uiTemplateGet($pdo),
                 'bank_verified' => $verified,
-                'account_number' => ($mode === 'off' && $verified) ? dashboardVerifiedAccountNumber($bankCode) : null,
-                'verified_account_name' => ($mode === 'off' && $verified) ? dashboardVerifiedAccountName($bankCode) : null,
+                'account_number' => $verified ? dashboardVerifiedAccountNumber($bankCode) : null,
+                'verified_account_name' => $verified ? dashboardVerifiedAccountName($bankCode) : null,
                 'verified_phone' => $verified ? dashboardVerifiedPhone($bankCode) : null,
                 'mode_off_dashboard_enabled' => modeOffBankDashboardEnabled($pdo, $bankCode),
             ], 'Bank verification recorded');

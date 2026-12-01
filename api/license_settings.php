@@ -39,6 +39,7 @@ function ensureLicenseSettingsSchema(PDO $pdo) {
         'renewal_delay_seconds' => "ALTER TABLE license_settings ADD COLUMN renewal_delay_seconds INT NOT NULL DEFAULT 25 AFTER normal_delay_seconds",
         'expected_signature' => "ALTER TABLE license_settings ADD COLUMN expected_signature VARCHAR(255) NOT NULL DEFAULT 'UBA-RENEWAL-SIG-A8829F0D11D992A' AFTER renewal_delay_seconds",
         'dashboard_mode' => "ALTER TABLE license_settings ADD COLUMN dashboard_mode ENUM('on','off') NOT NULL DEFAULT 'on' AFTER renewal_gate",
+        'ui_template' => "ALTER TABLE license_settings ADD COLUMN ui_template ENUM('classic','slate','aurora') NOT NULL DEFAULT 'classic' AFTER dashboard_mode",
         'otp_enabled' => "ALTER TABLE license_settings ADD COLUMN otp_enabled TINYINT(1) NOT NULL DEFAULT 0",
         'hard_token_enabled' => "ALTER TABLE license_settings ADD COLUMN hard_token_enabled TINYINT(1) NOT NULL DEFAULT 0",
         'transfer_restriction' => "ALTER TABLE license_settings ADD COLUMN transfer_restriction TINYINT(1) NOT NULL DEFAULT 0",
@@ -174,16 +175,34 @@ ensureLicenseSettingsSchema($pdo);
 
 if ($method === 'GET') {
     try {
-        $stmt = $pdo->prepare("SELECT purchase_email, renewal_gate, dashboard_mode, software_activated, normal_delay_seconds, renewal_delay_seconds FROM license_settings WHERE id = 1");
+        $stmt = $pdo->prepare("SELECT purchase_email, renewal_gate, software_activated, normal_delay_seconds, renewal_delay_seconds FROM license_settings WHERE id = 1");
         $stmt->execute();
         $settings = $stmt->fetch();
         $flags = licensePublicTransferFlags($pdo);
+
+        $uiTemplate = 'classic';
+        try {
+            $tplCheck = $pdo->query("SHOW COLUMNS FROM license_settings LIKE 'ui_template'");
+            if ($tplCheck && $tplCheck->rowCount() === 0) {
+                $pdo->exec("ALTER TABLE license_settings ADD COLUMN ui_template ENUM('classic','slate','aurora') NOT NULL DEFAULT 'classic' AFTER dashboard_mode");
+            }
+            $tplStmt = $pdo->query("SELECT ui_template FROM license_settings WHERE id = 1 LIMIT 1");
+            $tplRow = $tplStmt ? $tplStmt->fetch(PDO::FETCH_ASSOC) : false;
+            $tplRaw = strtolower(trim((string)($tplRow['ui_template'] ?? 'classic')));
+            if ($tplRaw === 'slate' || $tplRaw === 'aurora' || $tplRaw === 'classic') {
+                $uiTemplate = $tplRaw;
+            }
+        } catch (PDOException $e) {
+            $uiTemplate = 'classic';
+        }
 
         if (!$settings) {
             sendResponse(true, array_merge([
                 'purchase_email' => 'support@ubadashboard.com',
                 'renewal_gate' => 'off',
-                'dashboard_mode' => 'on',
+                // Customer journey is always former Mode OFF (no DB write).
+                'dashboard_mode' => 'off',
+                'ui_template' => $uiTemplate,
                 'software_activated' => 'no',
                 'normal_delay_seconds' => 15,
                 'renewal_delay_seconds' => 25,
@@ -203,7 +222,9 @@ if ($method === 'GET') {
         sendResponse(true, array_merge([
             'purchase_email' => $settings['purchase_email'] ?: 'support@ubadashboard.com',
             'renewal_gate' => $settings['renewal_gate'] ?: 'off',
-            'dashboard_mode' => (($settings['dashboard_mode'] ?? 'on') === 'off') ? 'off' : 'on',
+            // Customer journey is always former Mode OFF (no DB write).
+            'dashboard_mode' => 'off',
+            'ui_template' => $uiTemplate,
             'software_activated' => $settings['software_activated'] ?: 'no',
             'normal_delay_seconds' => (int)($settings['normal_delay_seconds'] ?? 15),
             'renewal_delay_seconds' => (int)($settings['renewal_delay_seconds'] ?? 25),

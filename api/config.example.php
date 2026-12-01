@@ -30,9 +30,9 @@ define('SESSION_LIFETIME', 3600 * 24);
 define('SESSION_NAME', 'UBA_ADMIN_SESSION');
 
 /**
- * When false, the Dashboard Mode card is hidden in admin Global Settings and
- * dashboard_mode cannot be changed via the API. The current DB mode stays in effect.
- * Set in config.php (not committed). Default true when omitted.
+ * Legacy lock flag for the retired Dashboard Mode admin control.
+ * Customer journey is always former Mode OFF; use ui_template (classic|slate|aurora)
+ * in Global Settings for presentation. This flag is no longer used for customer routing.
  *
  * define('DASHBOARD_MODE_ADMIN_EDITABLE', false);
  */
